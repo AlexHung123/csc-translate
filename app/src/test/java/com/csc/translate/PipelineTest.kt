@@ -6,6 +6,7 @@ import com.csc.translate.pipeline.Hypothesis
 import com.csc.translate.pipeline.RATE
 import com.csc.translate.pipeline.StretchSession
 import com.csc.translate.pipeline.liveSourceRows
+import com.csc.translate.pipeline.liveTargetRows
 import com.csc.translate.pipeline.Voice
 import com.csc.translate.pipeline.VoiceAt
 import com.csc.translate.pipeline.alignEnd
@@ -412,6 +413,88 @@ class PipelineTest {
         assertTrue(entered.toString(), entered.any { "一" in it })
         assertTrue(entered.toString(), entered.any { "二" in it })
         assertFalse(session.snapshot().second, session.snapshot().second.contains("T:一一一一"))
+        session.stop()
+    }
+
+    @Test
+    fun aSilentTranslateIsDroppedAfterTheFirstWait() = runBlocking {
+        val entered = Collections.synchronizedList(mutableListOf<String>())
+        val session = StretchSession(
+            parent = this,
+            srcLang = "zh",
+            tgtLang = "en",
+            translateLimitMs = 10_000,
+            translateFirstMs = 50,
+            decode = { _, _, _ -> "一一一一。二二二二。" },
+            translate = { text, onPartial ->
+                entered += text
+                if ("一" in text) delay(10_000)
+                onPartial("T:$text")
+                "T:$text"
+            },
+        )
+        session.write(sinePcm(16_000))
+        session.write(ByteArray(24_000 * 2))
+        session.finish()
+        withTimeout(5_000) {
+            while (session.snapshot().second.contains("T:二二二二").not()) delay(10)
+        }
+        assertTrue(entered.toString(), entered.any { "一" in it })
+        assertTrue(entered.toString(), entered.any { "二" in it })
+        assertFalse(session.snapshot().second, session.snapshot().second.contains("T:一一一一"))
+        session.stop()
+    }
+
+    @Test
+    fun aLateFirstTokenStillTranslatesWhenWithinTheFirstWait() = runBlocking {
+        val session = StretchSession(
+            parent = this,
+            srcLang = "zh",
+            tgtLang = "en",
+            translateFirstMs = 400,
+            decode = { _, _, _ -> "你好。" },
+            translate = { _, onPartial ->
+                delay(80)
+                onPartial("Hello.")
+                "Hello."
+            },
+        )
+        session.write(sinePcm(16_000))
+        session.write(ByteArray(24_000 * 2))
+        session.finish()
+        withTimeout(5_000) {
+            while (session.snapshot().second.contains("Hello").not()) delay(10)
+        }
+        session.stop()
+    }
+
+    @Test
+    fun liveViewCountsQueuedTranslations() = runBlocking {
+        val hold = CompletableDeferred<Unit>()
+        val session = StretchSession(
+            parent = this,
+            srcLang = "zh",
+            tgtLang = "en",
+            decode = { _, _, _ -> "一一一一。二二二二。" },
+            translate = { text, onPartial ->
+                if ("一" in text) hold.await()
+                onPartial("T:$text")
+                "T:$text"
+            },
+        )
+        session.write(sinePcm(16_000))
+        session.write(ByteArray(24_000 * 2))
+        session.awaitIdle()
+        withTimeout(5_000) {
+            while (session.liveView().queued < 1) delay(10)
+        }
+        val snap = session.liveView()
+        val src = liveSourceRows(snap.lines, snap.pending, snap.pendingId, snap.translatingId)
+        val tgt = liveTargetRows(snap.lines, snap.translatingId, snap.pending, snap.pendingId)
+        assertEquals(src.map { it.id }, tgt.map { it.id })
+        assertTrue(tgt.any { it.placeholder || it.text.isEmpty() })
+        hold.complete(Unit)
+        session.finish()
         session.stop()
     }
 

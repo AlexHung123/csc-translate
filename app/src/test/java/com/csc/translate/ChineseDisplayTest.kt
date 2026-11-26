@@ -27,4 +27,15 @@ class ChineseDisplayTest {
         assertEquals("你好，世界", sourceForDisplay("你好，世界", "zh-en"))
         assertEquals("這是測試", targetForDisplay("这是测试"))
     }
+
+    @Test
+    fun dropsReplacementMarksAndFiller() {
+        assertEquals(
+            "都會繼續舉辦呢一啲嘅活動。",
+            ChineseDisplay.toTraditional("都會繼續舉辦呢一\uFFFD\uFFFD啲嘅活動。"),
+        )
+        assertEquals("咁好。", ChineseDisplay.toTraditional("誒咁好。"))
+        assertEquals("咁好。", ChineseDisplay.toTraditional("诶咁好。"))
+        assertEquals("Hello NASA", ChineseDisplay.toTraditional("Hello NASA\uFFFD"))
+    }
 }

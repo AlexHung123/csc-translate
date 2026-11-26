@@ -70,6 +70,7 @@ data class LiveLine(
     val text: String,
     val typing: Boolean,
     val atMs: Long = 0L,
+    val placeholder: Boolean = false,
 )
 
 data class LiveUiState(
@@ -84,6 +85,7 @@ data class LiveUiState(
     val startedAt: Long = 0L,
     val elapsedMs: Long = 0L,
     val watchUrl: String = "",
+    val queued: Int = 0,
 ) {
     val inProgress: Boolean get() = phase != Phase.Idle
 }
@@ -890,22 +892,35 @@ class LiveSessionController(
             val direction = current.direction
             if (snap != null) {
                 current.copy(
-                    sourceLines = liveSourceRows(snap.lines, snap.pending, snap.pendingId).map { row ->
+                    sourceLines = liveSourceRows(
+                        snap.lines,
+                        snap.pending,
+                        snap.pendingId,
+                        snap.translatingId,
+                    ).map { row ->
                         LiveLine(
                             id = row.id,
                             text = sourceForDisplay(row.text, direction),
                             typing = row.typing,
                             atMs = row.atMs,
+                            placeholder = row.placeholder,
                         )
                     },
-                    targetLines = liveTargetRows(snap.lines, snap.translatingId).map { row ->
+                    targetLines = liveTargetRows(
+                        snap.lines,
+                        snap.translatingId,
+                        snap.pending,
+                        snap.pendingId,
+                    ).map { row ->
                         LiveLine(
                             id = row.id,
                             text = targetForDisplay(row.text),
                             typing = row.typing,
                             atMs = row.atMs,
+                            placeholder = row.placeholder,
                         )
                     },
+                    queued = snap.queued,
                 )
             } else {
                 current.copy(
@@ -913,6 +928,7 @@ class LiveSessionController(
                     targetText = targetForDisplay(transcript.targetRaw),
                     sourceLines = emptyList(),
                     targetLines = emptyList(),
+                    queued = 0,
                 )
             }
         }

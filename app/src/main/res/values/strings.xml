@@ -8,6 +8,8 @@
     <string name="chinese">Cantonese</string>
     <string name="listening_en">Listening</string>
     <string name="listening_system">Listening to system</string>
+    <string name="translating_line">Translating…</string>
+    <string name="waiting_lines">%1$d waiting</string>
     <string name="listening_zh">Listening</string>
     <string name="paused">Paused</string>
     <string name="connecting">Connecting…</string>

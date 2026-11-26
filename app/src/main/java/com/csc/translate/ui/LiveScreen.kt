@@ -35,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -63,6 +64,8 @@ import com.csc.translate.data.DisplayMode
 import com.csc.translate.data.HearSource
 import com.csc.translate.data.TypeScale
 import com.csc.translate.data.UserSettings
+import com.csc.translate.pipeline.CaptionRow
+import com.csc.translate.pipeline.serialTypeIndex
 import com.csc.translate.session.LiveLine
 import com.csc.translate.session.LiveUiState
 import com.csc.translate.session.Phase
@@ -89,7 +92,7 @@ fun LiveScreen(
     val targetEnglish = live.direction == "zh-en"
     val connecting = live.phase == Phase.Connecting
     val finishing = live.phase == Phase.Finishing
-    val status = when {
+    val listening = when {
         connecting && live.fromFile -> stringResource(R.string.uploading_file)
         connecting -> stringResource(R.string.connecting)
         finishing -> stringResource(R.string.finishing)
@@ -97,6 +100,13 @@ fun LiveScreen(
         live.fromFile -> stringResource(R.string.translating_file)
         settings.hearSource == HearSource.System -> stringResource(R.string.listening_system)
         else -> stringResource(R.string.listening_en)
+    }
+    val status = if (
+        !connecting && !finishing && !live.paused && live.queued > 0
+    ) {
+        "$listening · ${stringResource(R.string.waiting_lines, live.queued)}"
+    } else {
+        listening
     }
     Column(
         modifier = Modifier
@@ -318,6 +328,27 @@ private fun TranscriptPane(
         if (follow && hasText) scroll.scrollTo(scroll.maxValue)
     }
     val nowMs = System.currentTimeMillis()
+    val caughtUp = remember { mutableStateMapOf<Long, Int>() }
+    LaunchedEffect(lines.map { it.id }) {
+        val ids = lines.map { it.id }.toSet()
+        caughtUp.keys.filter { it !in ids }.forEach { caughtUp.remove(it) }
+    }
+    val typeIndex = if (english) {
+        serialTypeIndex(
+            lines.map { line ->
+                CaptionRow(
+                    id = line.id,
+                    text = line.text,
+                    typing = line.typing,
+                    atMs = line.atMs,
+                    placeholder = line.placeholder,
+                )
+            },
+            caughtUp,
+        )
+    } else {
+        lines.indexOfFirst { it.typing }
+    }
     Column(
         modifier = modifier
             .background(background)
@@ -336,10 +367,19 @@ private fun TranscriptPane(
                     .verticalScroll(scroll),
             ) {
                 if (lines.isNotEmpty()) {
-                    lines.forEach { line ->
+                    lines.forEachIndexed { index, line ->
                         key(line.id) {
-                            if (line.typing) {
-                                FollowText(
+                            val typingHere = index == typeIndex
+                            val caught = (caughtUp[line.id] ?: 0) >= line.text.length && line.text.isNotBlank()
+                            when {
+                                typingHere && line.placeholder && line.text.isBlank() -> Text(
+                                    text = stringResource(R.string.translating_line),
+                                    color = Mute,
+                                    fontSize = typeScale.sp.sp,
+                                    lineHeight = typeScale.lineHeight.sp,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                typingHere && (line.text.isNotBlank() || !english) -> FollowText(
                                     text = line.text,
                                     english = english,
                                     fontSizeSp = typeScale.sp,
@@ -349,10 +389,13 @@ private fun TranscriptPane(
                                     caret = true,
                                     startUnrevealed = true,
                                     modifier = Modifier.fillMaxWidth(),
+                                    onCaughtUp = { length -> caughtUp[line.id] = length },
                                 )
-                            } else {
-                                FrozenLine(
-                                    text = line.text,
+                                else -> FrozenLine(
+                                    text = when {
+                                        english && !caught -> "\u00A0"
+                                        else -> line.text.ifEmpty { "\u00A0" }
+                                    },
                                     atMs = line.atMs,
                                     nowMs = nowMs,
                                     fontSizeSp = typeScale.sp,
@@ -412,6 +455,7 @@ private fun FollowText(
     modifier: Modifier = Modifier,
     caret: Boolean = true,
     startUnrevealed: Boolean = false,
+    onCaughtUp: (length: Int) -> Unit = {},
 ) {
     val start = remember {
         if (startUnrevealed) FollowCursor(emptyList(), 0, false)
@@ -430,6 +474,9 @@ private fun FollowText(
         spans = cursor.spans
         revealed = cursor.revealed
         primed = cursor.primed
+    }
+    LaunchedEffect(revealed, text) {
+        if (text.isNotEmpty() && revealed >= text.length) onCaughtUp(text.length)
     }
     // Keep running across new text. Restarting here cancelled the wait, so nothing was ever revealed.
     // Scrolling waits for layout, so it stays out of this loop.

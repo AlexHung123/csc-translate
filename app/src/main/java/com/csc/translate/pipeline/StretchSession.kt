@@ -8,13 +8,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.io.ByteArrayOutputStream
+import com.csc.translate.session.scrubCaption
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.max
 
@@ -31,6 +35,7 @@ private const val TRANSLATION_QUEUE = 64
 /** ~6 s of 100 ms frames. A slow decode drops extra live audio instead of growing forever. */
 private const val AUDIO_QUEUE = 64
 private const val TRANSLATE_LIMIT_MS = 30_000L
+private const val TRANSLATE_FIRST_MS = 8_000L
 private const val ASR_CONTEXT_LIMIT = 80
 private const val ASR_FAILS = 5
 
@@ -47,10 +52,12 @@ private const val ASR_FAILS = 5
  * Finished lines wait in a queue of [translationQueue] and are translated one at a time, as
  * Tomoru's live session does. A line that does not fit is left untranslated. Only a locked
  * sentence is sent to [translate]; the open Chinese tail stays untranslated until it locks.
- * Tokens of a locked line append on screen as they stream in. A call that exceeds
- * [translateLimitMs] is dropped so the next locked line can start. [onView] still
+ * Tokens of a locked line append on screen as they stream in. A call with no first
+ * token in [translateFirstMs] is dropped so the next locked line can start; a call
+ * that is already streaming is kept until [translateLimitMs]. [onView] still
  * receives the full session, coalesced to the latest snapshot; [liveView] is the
- * latest [LIVE_SENTENCE_WINDOW] locked lines plus the open tail.
+ * latest [LIVE_SENTENCE_WINDOW] locked lines, the in-flight line if it is older,
+ * and the open tail.
  */
 internal class StretchSession(
     parent: CoroutineScope,
@@ -65,6 +72,7 @@ internal class StretchSession(
     private val onError: (Throwable) -> Unit = {},
     private val translationQueue: Int = TRANSLATION_QUEUE,
     private val translateLimitMs: Long = TRANSLATE_LIMIT_MS,
+    private val translateFirstMs: Long = TRANSLATE_FIRST_MS,
 ) {
     private val scope = CoroutineScope(SupervisorJob(parent.coroutineContext[Job]) + Dispatchers.Default)
     private val detector = Detector(voice)
@@ -144,11 +152,14 @@ internal class StretchSession(
     fun snapshot(): Pair<String, String> = synchronized(lock) { source() to target() }
 
     fun liveView(): LiveSnapshot = synchronized(lock) {
+        val all = lines.map { CaptionLine(it.id, it.src, it.tgt, it.atMs) }
+        val behind = inflight.get() - if (translatingId != 0L) 1 else 0
         LiveSnapshot(
-            lines = lines.takeLast(LIVE_SENTENCE_WINDOW).map { CaptionLine(it.id, it.src, it.tgt, it.atMs) },
+            lines = liveCaptionWindow(all, translatingId),
             pending = pending,
             pendingId = pendingId,
             translatingId = translatingId,
+            queued = behind.coerceAtLeast(0),
         )
     }
 
@@ -354,7 +365,7 @@ internal class StretchSession(
             trace("drop partial")
             return
         }
-        val heard = stripEchoedContext(streamContext, text)
+        val heard = stripEchoedContext(streamContext, scrubCaption(text))
         if (heard.isBlank() && text.isNotBlank()) {
             trace("drop echoed context")
             if (!req.final) return
@@ -418,7 +429,8 @@ internal class StretchSession(
 
     private suspend fun translateFinal(work: Work) {
         val started = System.currentTimeMillis()
-        var first = true
+        val awaitingFirst = AtomicBoolean(true)
+        val abortedForFirst = AtomicBoolean(false)
         val lineId = synchronized(lock) {
             val id = lines.getOrNull(work.index)?.id ?: 0L
             translatingId = id
@@ -427,13 +439,30 @@ internal class StretchSession(
         try {
             traceTranslate("start ${inflight.get()} ${work.text.take(40)}")
             val out = withTimeout(translateLimitMs) {
-                translate(work.text) { partial ->
-                    if (first) {
-                        first = false
-                        traceTranslate("first ${System.currentTimeMillis() - started}ms ${work.text.take(40)}")
+                coroutineScope {
+                    val call = async {
+                        translate(work.text) { partial ->
+                            if (awaitingFirst.compareAndSet(true, false)) {
+                                traceTranslate(
+                                    "first ${System.currentTimeMillis() - started}ms ${work.text.take(40)}",
+                                )
+                            }
+                            val changed = synchronized(lock) { growTarget(work, partial) }
+                            if (changed) markView()
+                        }
                     }
-                    val changed = synchronized(lock) { growTarget(work, partial) }
-                    if (changed) markView()
+                    val watch = launch {
+                        delay(translateFirstMs)
+                        if (awaitingFirst.get()) {
+                            abortedForFirst.set(true)
+                            call.cancel()
+                        }
+                    }
+                    try {
+                        call.await()
+                    } finally {
+                        watch.cancel()
+                    }
                 }
             }
             val changed = synchronized(lock) {
@@ -450,7 +479,11 @@ internal class StretchSession(
         } catch (t: TimeoutCancellationException) {
             warnTranslate("timeout ${System.currentTimeMillis() - started}ms ${work.text.take(40)}")
         } catch (t: CancellationException) {
-            throw t
+            if (abortedForFirst.get()) {
+                warnTranslate("first timeout ${System.currentTimeMillis() - started}ms ${work.text.take(40)}")
+            } else {
+                throw t
+            }
         } catch (t: Throwable) {
             // Keep any tokens already shown; a failed line with none stays blank.
             warnTranslate("fail ${work.text.take(40)}", t)
