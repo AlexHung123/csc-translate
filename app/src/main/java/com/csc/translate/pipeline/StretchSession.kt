@@ -28,6 +28,8 @@ private const val ENDED_GAP = (0.35 * RATE).toInt()
 private const val LONGEST = 15 * RATE
 private const val TAIL_WAIT = (0.6 * RATE).toInt()
 private const val TRANSLATION_QUEUE = 64
+/** ~6 s of 100 ms frames. A slow decode drops extra live audio instead of growing forever. */
+private const val AUDIO_QUEUE = 64
 private const val TRANSLATE_LIMIT_MS = 30_000L
 private const val ASR_CONTEXT_LIMIT = 80
 private const val ASR_FAILS = 5
@@ -46,7 +48,8 @@ private const val ASR_FAILS = 5
  * sentence is sent to [translate]; the open Chinese tail stays untranslated until it locks.
  * Tokens of a locked line append on screen as they stream in. A call that exceeds
  * [translateLimitMs] is dropped so the next locked line can start. [onView] still
- * receives the full session; [liveView] is every locked line plus the open tail.
+ * receives the full session, coalesced to the latest snapshot; [liveView] is the
+ * latest [LIVE_SENTENCE_WINDOW] locked lines plus the open tail.
  */
 internal class StretchSession(
     parent: CoroutineScope,
@@ -64,11 +67,14 @@ internal class StretchSession(
 ) {
     private val scope = CoroutineScope(SupervisorJob(parent.coroutineContext[Job]) + Dispatchers.Default)
     private val detector = Detector(voice)
-    private val incoming = Channel<Incoming>(Channel.UNLIMITED)
+    private val incoming = Channel<Incoming>(AUDIO_QUEUE)
     private val translations = Channel<Work>(translationQueue)
     private val lock = Any()
     private val inflight = AtomicInteger(0)
     private val finished = CompletableDeferred<Unit>()
+    private var viewDirty = false
+    private var viewFlushing = false
+    private var droppedAudio = 0
 
     private val pcm = ByteArrayOutputStream()
     private var base = 0
@@ -115,7 +121,12 @@ internal class StretchSession(
 
     fun write(chunk: ByteArray) {
         if (chunk.isEmpty()) return
-        incoming.trySend(Incoming.Audio(chunk))
+        if (incoming.trySend(Incoming.Audio(chunk)).isFailure) {
+            droppedAudio++
+            if (droppedAudio == 1 || droppedAudio % 50 == 0) {
+                trace("audio drop $droppedAudio")
+            }
+        }
     }
 
     suspend fun finish() {
@@ -132,7 +143,7 @@ internal class StretchSession(
 
     fun liveView(): LiveSnapshot = synchronized(lock) {
         LiveSnapshot(
-            lines = lines.map { CaptionLine(it.id, it.src, it.tgt, it.atMs) },
+            lines = lines.takeLast(LIVE_SENTENCE_WINDOW).map { CaptionLine(it.id, it.src, it.tgt, it.atMs) },
             pending = pending,
             pendingId = pendingId,
             translatingId = translatingId,
@@ -273,6 +284,7 @@ internal class StretchSession(
                 open = true
                 generation++
                 hypothesis.resetStretch()
+                cut(start)
             }
             speaking && open && stepped - decodedAt >= VOLATILE -> {
                 decodedAt = stepped
@@ -389,6 +401,7 @@ internal class StretchSession(
             trace("source shrank ${shown.length} -> ${src.length} ${src.takeLast(80)}")
         }
         shown = src
+        synchronized(lock) { viewDirty = false }
         onView(src, tgt)
     }
 
@@ -408,19 +421,20 @@ internal class StretchSession(
                         first = false
                         traceTranslate("first ${System.currentTimeMillis() - started}ms ${work.text.take(40)}")
                     }
-                    val view = synchronized(lock) { growTarget(work, partial) }
-                    view?.let { (src, tgt) -> onView(src, tgt) }
+                    val changed = synchronized(lock) { growTarget(work, partial) }
+                    if (changed) markView()
                 }
             }
-            var view: Pair<String, String>? = null
-            synchronized(lock) {
+            val changed = synchronized(lock) {
                 val line = lines.getOrNull(work.index)
                 if (line != null && line.src == work.text && out.isNotBlank()) {
                     line.tgt = out
-                    view = source() to target()
+                    true
+                } else {
+                    false
                 }
             }
-            view?.let { (src, tgt) -> onView(src, tgt) }
+            if (changed) publishView()
             traceTranslate("done ${System.currentTimeMillis() - started}ms ${work.text.take(40)}")
         } catch (t: TimeoutCancellationException) {
             warnTranslate("timeout ${System.currentTimeMillis() - started}ms ${work.text.take(40)}")
@@ -438,14 +452,50 @@ internal class StretchSession(
     }
 
     /** The caller holds [lock]. Grows this line's translation; never rewrites a longer prefix. */
-    private fun growTarget(work: Work, partial: String): Pair<String, String>? {
-        val line = lines.getOrNull(work.index) ?: return null
-        if (line.src != work.text) return null
-        if (partial.isEmpty()) return null
-        if (line.tgt.isNotEmpty() && !partial.startsWith(line.tgt)) return null
-        if (partial == line.tgt) return null
+    private fun growTarget(work: Work, partial: String): Boolean {
+        val line = lines.getOrNull(work.index) ?: return false
+        if (line.src != work.text) return false
+        if (partial.isEmpty()) return false
+        if (line.tgt.isNotEmpty() && !partial.startsWith(line.tgt)) return false
+        if (partial == line.tgt) return false
         line.tgt = partial
-        return source() to target()
+        return true
+    }
+
+    private fun markView() {
+        val startFlush: Boolean
+        synchronized(lock) {
+            viewDirty = true
+            if (viewFlushing) {
+                startFlush = false
+            } else {
+                viewFlushing = true
+                startFlush = true
+            }
+        }
+        if (startFlush) scope.launch { flushView() }
+    }
+
+    private fun flushView() {
+        while (true) {
+            val snap = synchronized(lock) {
+                if (!viewDirty) {
+                    viewFlushing = false
+                    return
+                }
+                viewDirty = false
+                source() to target()
+            }
+            onView(snap.first, snap.second)
+        }
+    }
+
+    private fun publishView() {
+        val snap = synchronized(lock) {
+            viewDirty = false
+            source() to target()
+        }
+        onView(snap.first, snap.second)
     }
 
     private fun source(): String = buildString {

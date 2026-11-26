@@ -22,6 +22,7 @@ import com.csc.translate.pipeline.stripVolatileEnd
 import okio.Buffer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -431,8 +432,57 @@ class PipelineTest {
         session.write(sinePcm(16_000))
         session.write(ByteArray(24_000 * 2))
         session.finish()
-        assertTrue(seen.toString(), seen.contains("Hel"))
-        assertTrue(seen.toString(), seen.last().contains("Hello."))
+        assertTrue(seen.toString(), seen.any { it.contains("Hello.") })
+        session.stop()
+    }
+
+    @Test
+    fun translationTokensCoalesceOntoTheLatestView() = runBlocking {
+        val seen = Collections.synchronizedList(mutableListOf<String>())
+        val session = StretchSession(
+            parent = this,
+            srcLang = "zh",
+            tgtLang = "en",
+            decode = { _, _, _ -> "你好。" },
+            translate = { _, onPartial ->
+                var acc = ""
+                repeat(40) {
+                    acc += "x"
+                    onPartial(acc)
+                }
+                acc
+            },
+            onView = { _, tgt -> if (tgt.isNotBlank()) seen += tgt },
+        )
+        session.write(sinePcm(16_000))
+        session.write(ByteArray(24_000 * 2))
+        session.finish()
+        assertTrue(seen.toString(), seen.any { it.contains("x".repeat(40)) })
+        assertTrue("views ${seen.size} $seen", seen.size < 40)
+        session.stop()
+    }
+
+    @Test
+    fun extraAudioIsDroppedWhenTheDecoderIsBusy() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        val session = StretchSession(
+            parent = this,
+            srcLang = "zh",
+            tgtLang = "en",
+            decode = { _, _, _ ->
+                started.complete(Unit)
+                gate.await()
+                "你好。"
+            },
+            translate = { _, _ -> "Hi." },
+        )
+        session.write(sinePcm(16_000))
+        withTimeout(5_000) { started.await() }
+        repeat(200) { session.write(sinePcm(FRAME)) }
+        val stopping = launch { session.finish() }
+        gate.complete(Unit)
+        withTimeout(5_000) { stopping.join() }
         session.stop()
     }
 

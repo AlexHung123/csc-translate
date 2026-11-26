@@ -4,6 +4,7 @@ import com.csc.translate.session.ChineseDisplay
 import com.csc.translate.session.sourceForDisplay
 import com.csc.translate.session.targetForDisplay
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Test
 
 class ChineseDisplayTest {
@@ -16,7 +17,9 @@ class ChineseDisplayTest {
 
     @Test
     fun leavesEnglishUnchanged() {
-        assertEquals("Hello NASA", ChineseDisplay.toTraditional("Hello NASA"))
+        val raw = "Hello NASA"
+        assertEquals(raw, ChineseDisplay.toTraditional(raw))
+        assertSame(raw, ChineseDisplay.toTraditional(raw))
     }
 
     @Test

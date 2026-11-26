@@ -61,6 +61,7 @@ import java.io.File
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 enum class Phase { Idle, Connecting, Live, Finishing }
 
@@ -116,7 +117,9 @@ class LiveSessionController(
     private var startedAt: Long = 0L
     private var pausedAt: Long? = null
     private var pausedFor: Long = 0L
-    private var transcript = Transcript()
+    @Volatile private var transcript = Transcript()
+    private val pendingView = AtomicReference<Transcript?>(null)
+    private val publishPosted = AtomicBoolean(false)
     private var ready = false
     private var finishing = false
     private val sessionOpen = AtomicBoolean(false)
@@ -208,6 +211,8 @@ class LiveSessionController(
         fromFile = fileSession
         uploadTaskId = null
         transcript = Transcript()
+        pendingView.set(null)
+        publishPosted.set(false)
         ready = false
         finishing = false
         paused.set(false)
@@ -611,13 +616,7 @@ class LiveSessionController(
             translate = { text, onPartial -> translator.translate(text, onPartial) },
             release = { recognizer.close() },
             voice = voice,
-            onView = { source, target ->
-                scope.launch {
-                    if (!sessionOpen.get()) return@launch
-                    transcript = Transcript(source, target)
-                    publishTranscript()
-                }
-            },
+            onView = { source, target -> noteTranscript(source, target) },
             onError = { error ->
                 Log.w(TAG, "recognition failed", error)
                 scope.launch {
@@ -791,19 +790,25 @@ class LiveSessionController(
 
     private suspend fun persist() {
         val elapsed = nowElapsed()
-        val entity = SessionEntity(
-            id = sessionId.ifBlank { UUID.randomUUID().toString() },
-            direction = _state.value.direction,
-            title = ChineseDisplay.toTraditional(
-                TitleFormatter.title(transcript.sourceRaw, transcript.targetRaw),
-            ),
-            sourceText = ChineseDisplay.toTraditional(transcript.sourceRaw),
-            targetText = ChineseDisplay.toTraditional(transcript.targetRaw),
-            startedAt = startedAt,
-            durationMs = elapsed,
-        )
-        runCatching { dao.upsert(entity) }
-            .onFailure { Log.w(TAG, "persist failed", it) }
+        val raw = transcript
+        val direction = _state.value.direction
+        val id = sessionId
+        val started = startedAt
+        withContext(Dispatchers.IO) {
+            val entity = SessionEntity(
+                id = id.ifBlank { UUID.randomUUID().toString() },
+                direction = direction,
+                title = ChineseDisplay.toTraditional(
+                    TitleFormatter.title(raw.sourceRaw, raw.targetRaw),
+                ),
+                sourceText = ChineseDisplay.toTraditional(raw.sourceRaw),
+                targetText = ChineseDisplay.toTraditional(raw.targetRaw),
+                startedAt = started,
+                durationMs = elapsed,
+            )
+            runCatching { dao.upsert(entity) }
+                .onFailure { Log.w(TAG, "persist failed", it) }
+        }
     }
 
     private suspend fun teardown(save: Boolean) {
@@ -844,6 +849,8 @@ class LiveSessionController(
             pausedAt = null
             pausedFor = 0L
             transcript = Transcript()
+            pendingView.set(null)
+            publishPosted.set(false)
             _state.value = LiveUiState(direction = _state.value.direction)
         }
     }
@@ -853,41 +860,69 @@ class LiveSessionController(
         teardown(save = false)
     }
 
+    private fun noteTranscript(source: String, target: String) {
+        val next = Transcript(source, target)
+        pendingView.set(next)
+        transcript = next
+        schedulePublish()
+    }
+
+    private fun schedulePublish() {
+        if (!publishPosted.compareAndSet(false, true)) return
+        scope.launch {
+            try {
+                while (true) {
+                    val next = pendingView.getAndSet(null) ?: break
+                    transcript = next
+                    if (!sessionOpen.get()) break
+                    publishTranscript()
+                }
+            } finally {
+                publishPosted.set(false)
+                if (pendingView.get() != null && sessionOpen.get()) schedulePublish()
+            }
+        }
+    }
+
     private fun publishTranscript() {
         val snap = asr?.liveView()
         _state.update { current ->
             val direction = current.direction
-            current.copy(
-                sourceText = sourceForDisplay(transcript.sourceRaw, direction),
-                targetText = targetForDisplay(transcript.targetRaw),
-                sourceLines = snap?.let { live ->
-                    liveSourceRows(live.lines, live.pending, live.pendingId).map { row ->
+            if (snap != null) {
+                current.copy(
+                    sourceLines = liveSourceRows(snap.lines, snap.pending, snap.pendingId).map { row ->
                         LiveLine(
                             id = row.id,
                             text = sourceForDisplay(row.text, direction),
                             typing = row.typing,
                             atMs = row.atMs,
                         )
-                    }
-                } ?: emptyList(),
-                targetLines = snap?.let { live ->
-                    liveTargetRows(live.lines, live.translatingId).map { row ->
+                    },
+                    targetLines = liveTargetRows(snap.lines, snap.translatingId).map { row ->
                         LiveLine(
                             id = row.id,
                             text = targetForDisplay(row.text),
                             typing = row.typing,
                             atMs = row.atMs,
                         )
-                    }
-                } ?: emptyList(),
-            )
+                    },
+                )
+            } else {
+                current.copy(
+                    sourceText = sourceForDisplay(transcript.sourceRaw, direction),
+                    targetText = targetForDisplay(transcript.targetRaw),
+                    sourceLines = emptyList(),
+                    targetLines = emptyList(),
+                )
+            }
         }
         noteRelay()
     }
 
     private fun noteRelay() {
         val note = ++relayNote
-        scope.launch {
+        scope.launch(Dispatchers.IO) {
+            if (note != relayNote) return@launch
             val user = settings.current()
             if (note != relayNote) return@launch
             val live = _state.value
@@ -946,8 +981,12 @@ class LiveSessionController(
 
     private suspend fun closeRelay() {
         val live = _state.value
+        val raw = transcript
         val user = settings.current()
-        relayShare.finish(user.relayUrl, user.passcode, relayPicture(live, user, status = ""))
+        val picture = withContext(Dispatchers.IO) {
+            relayPicture(live, user, status = "", raw)
+        }
+        relayShare.finish(user.relayUrl, user.passcode, picture)
     }
 
     private fun relayStatus(live: LiveUiState): String = when {
@@ -960,15 +999,20 @@ class LiveSessionController(
         else -> app.getString(R.string.listening_en)
     }
 
-    private fun relayPicture(live: LiveUiState, user: UserSettings, status: String) = RelayPicture(
+    private fun relayPicture(
+        live: LiveUiState,
+        user: UserSettings,
+        status: String,
+        raw: Transcript = transcript,
+    ) = RelayPicture(
         phase = live.phase.name.lowercase(Locale.ROOT),
         direction = live.direction.ifBlank { user.direction },
         displayMode = user.displayMode.key,
         typeScale = user.typeScale.key,
         englishPace = user.englishPace.key,
         englishLetterMs = user.typedLetterMs.toInt(),
-        sourceText = sourceForDisplay(transcript.sourceRaw, live.direction.ifBlank { user.direction }),
-        targetText = targetForDisplay(transcript.targetRaw),
+        sourceText = sourceForDisplay(raw.sourceRaw, live.direction.ifBlank { user.direction }),
+        targetText = targetForDisplay(raw.targetRaw),
         paused = live.paused,
         status = status,
     )
