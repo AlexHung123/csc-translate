@@ -16,6 +16,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -40,10 +41,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -208,23 +212,21 @@ fun SettingsSheet(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 ChoiceChip(
-                    modifier = Modifier,
+                    modifier = Modifier.weight(1f),
                     label = stringResource(R.string.english_pace_custom),
                     selected = settings.englishPace == EnglishPace.Custom,
                     onClick = { onEnglishPace(EnglishPace.Custom) },
                 )
-                OutlinedTextField(
+                PaceMsField(
                     value = letterDraft,
-                    onValueChange = { raw ->
-                        val digits = raw.filter { it.isDigit() }.take(3)
+                    selected = settings.englishPace == EnglishPace.Custom,
+                    onValueChange = { digits ->
                         letterDraft = digits
-                        val n = digits.toIntOrNull() ?: return@OutlinedTextField
+                        val n = digits.toIntOrNull() ?: return@PaceMsField
                         if (n in ENGLISH_LETTER_MS_MIN..ENGLISH_LETTER_MS_MAX) onEnglishLetterMs(n)
                     },
-                    modifier = Modifier.weight(1f),
-                    placeholder = { Text(stringResource(R.string.english_pace_ms_hint), color = Mute) },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    onFocus = { onEnglishPace(EnglishPace.Custom) },
+                    modifier = Modifier.weight(2f),
                 )
             }
 
@@ -562,6 +564,67 @@ private fun ChoiceRow(options: List<Choice>) {
                 label = choice.label,
                 selected = choice.selected,
                 onClick = choice.onClick,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PaceMsField(
+    value: String,
+    selected: Boolean,
+    onValueChange: (String) -> Unit,
+    onFocus: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val active = selected || focused
+    Surface(
+        modifier = modifier.height(48.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = Color.White,
+        border = BorderStroke(1.5.dp, if (active) AccentBlue else Hairline),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                if (value.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.english_pace_ms_hint),
+                        color = Mute,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+                BasicTextField(
+                    value = value,
+                    onValueChange = { raw -> onValueChange(raw.filter { it.isDigit() }.take(3)) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onFocusChanged { state ->
+                            focused = state.isFocused
+                            if (state.isFocused) onFocus()
+                        },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    textStyle = TextStyle(
+                        color = Ink,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    cursorBrush = SolidColor(Ink),
+                )
+            }
+            Text(
+                text = "ms",
+                color = Mute,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(start = 8.dp),
             )
         }
     }
