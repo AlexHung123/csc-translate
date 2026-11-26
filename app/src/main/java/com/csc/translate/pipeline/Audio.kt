@@ -207,6 +207,27 @@ internal fun alignedTail(committed: String, hypothesis: String): String {
     return if (cut >= hypothesis.length) "" else hypothesis.substring(cut)
 }
 
+/**
+ * A new stretch sends the last caption as ASR context. If the model reads that prompt back,
+ * drop it so those sentences are not locked again. A short new utterance that merely shares
+ * a few letters with the prompt is kept.
+ */
+internal fun stripEchoedContext(context: String, text: String): String {
+    val ctx = context.trim()
+    val raw = text.trim()
+    if (ctx.isEmpty() || raw.isEmpty()) return text
+    val ctxN = lettersOf(ctx)
+    val rawN = lettersOf(raw)
+    if (ctxN < 4) return text
+    if (raw.startsWith(ctx)) return raw.substring(ctx.length).trimStart()
+    if (rawN >= 4 && ctx.startsWith(raw)) return ""
+    val cut = alignEnd(ctx, raw)
+    if (cut <= 0) return raw
+    val prefixN = lettersOf(raw.substring(0, cut))
+    if (prefixN < 4 || prefixN * 4 < ctxN * 3) return raw
+    return raw.substring(cut).trimStart()
+}
+
 /** Index just past the first sentence end, or -1. A final may end on the mark; a partial needs speech after it. */
 internal fun nextSentence(text: String, requireAfter: Boolean): Int {
     for (i in text.indices) {

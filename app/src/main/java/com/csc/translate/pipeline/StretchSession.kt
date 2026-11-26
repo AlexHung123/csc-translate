@@ -39,9 +39,10 @@ private const val ASR_FAILS = 5
  * stretch runner does, and pushes only the samples not yet sent to [decode]. A true second
  * argument finishes that utterance. [translate] runs for each locked line. Each partial is shown
  * in full; the last few pieces stay unfixed. A sentence stays once shown. A new stream may carry
- * the recent caption as context. A sentence with speech after it still waits 0.35 s of quiet
- * before the stream ends, so a breath does not split one utterance. The unfinished tail of a
- * final waits 0.6 s, and joins the next stretch if the speaker goes on.
+ * the recent caption as context. Echoed context is stripped before a sentence can lock.
+ * A sentence with speech after it still waits 0.35 s of quiet before the stream ends, so a
+ * breath does not split one utterance. The unfinished tail of a final waits 0.6 s, and joins
+ * the next stretch if the speaker goes on.
  *
  * Finished lines wait in a queue of [translationQueue] and are translated one at a time, as
  * Tomoru's live session does. A line that does not fit is left untranslated. Only a locked
@@ -91,6 +92,7 @@ internal class StretchSession(
     private var decodedAt = 0
     private var generation = 0
     private var pendingDecode: Pending? = null
+    private var streamContext = ""
     private var asrFails = 0
 
     private val hypothesis = Hypothesis()
@@ -220,7 +222,7 @@ internal class StretchSession(
     private suspend fun decodeLogged(req: Pending): String {
         val seconds = req.pcm.size / 2f / RATE
         val started = System.nanoTime()
-        val text = callDecode(req.pcm, req.final, asrContext())
+        val text = callDecode(req.pcm, req.final, streamContext)
         val ms = (System.nanoTime() - started) / 1_000_000
         trace(
             "asr ${if (req.final) "final" else "partial"} ${"%.1f".format(seconds)}s ${ms}ms ${text.take(120)}",
@@ -272,6 +274,7 @@ internal class StretchSession(
                 decodedAt = stepped
                 generation++
                 hypothesis.resetStretch()
+                streamContext = asrContext()
                 trace("stretch open")
             }
             speaking && open && stepped - start >= LONGEST * 2 -> {
@@ -285,6 +288,7 @@ internal class StretchSession(
                 generation++
                 hypothesis.resetStretch()
                 cut(start)
+                streamContext = asrContext()
             }
             speaking && open && stepped - decodedAt >= VOLATILE -> {
                 decodedAt = stepped
@@ -350,11 +354,18 @@ internal class StretchSession(
             trace("drop partial")
             return
         }
+        val heard = stripEchoedContext(streamContext, text)
+        if (heard.isBlank() && text.isNotBlank()) {
+            trace("drop echoed context")
+            if (!req.final) return
+            publish(emptyList())
+            return
+        }
         val newly = if (req.final) {
             val quiet = heardVoice && !voiceOn && stepped >= offAt + TAIL_WAIT
-            hypothesis.absorb(text, req.alignPrefix, final = true, quiet = quiet)
+            hypothesis.absorb(heard, req.alignPrefix, final = true, quiet = quiet)
         } else {
-            val shown = stripVolatileEnd(hypothesis.settle(text))
+            val shown = stripVolatileEnd(hypothesis.settle(heard))
             if (hypothesis.provisional) {
                 hypothesis.preview(shown)
                 emptyList()

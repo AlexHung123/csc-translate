@@ -12,6 +12,7 @@ import com.csc.translate.pipeline.alignEnd
 import com.csc.translate.pipeline.asrAnswer
 import com.csc.translate.pipeline.pcm16ToFloat32
 import com.csc.translate.pipeline.splitHypothesis
+import com.csc.translate.pipeline.stripEchoedContext
 import com.csc.translate.pipeline.readChatStream
 import com.csc.translate.pipeline.streamCall
 import com.csc.translate.pipeline.streamChoiceDelta
@@ -559,6 +560,47 @@ class PipelineTest {
         session.awaitIdle()
         assertTrue(session.snapshot().first, session.snapshot().first.contains("你好"))
         session.stop()
+    }
+
+    @Test
+    fun echoedContextIsNotLockedAgain() = runBlocking {
+        val first = "每一日都有唔同嘅人做緊唔同嘅事。"
+        val second = "去緊唔同嘅地方，我遇見你嗰日。"
+        val session = StretchSession(
+            parent = this,
+            srcLang = "zh",
+            tgtLang = "en",
+            decode = { _, _, context ->
+                if (context.isBlank()) first else first + second
+            },
+            translate = { _, _ -> "t" },
+        )
+        session.write(sinePcm(16_000))
+        session.write(ByteArray(24_000 * 2))
+        session.awaitIdle()
+        session.write(sinePcm(16_000))
+        session.write(ByteArray(24_000 * 2))
+        session.finish()
+        val src = session.snapshot().first
+        assertEquals(src, 1, src.split(first).size - 1)
+        assertEquals(src, 1, src.split(second).size - 1)
+        session.stop()
+    }
+
+    @Test
+    fun stripEchoedContextDropsAPromptTheModelReadBack() {
+        val ctx = "每一日都有唔同嘅人做緊唔同嘅事。去緊唔同嘅地方，我遇見你嗰日。"
+        assertEquals("", stripEchoedContext(ctx, ctx))
+        assertEquals(
+            "去緊唔同嘅地方，我遇見你嗰日。",
+            stripEchoedContext(
+                "每一日都有唔同嘅人做緊唔同嘅事。",
+                "每一日都有唔同嘅人做緊唔同嘅事。去緊唔同嘅地方，我遇見你嗰日。",
+            ),
+        )
+        assertEquals("对比其他人一啲都唔明。", stripEchoedContext(ctx, "对比其他人一啲都唔明。"))
+        assertEquals("见你嗰日。", stripEchoedContext(ctx, "见你嗰日。"))
+        assertEquals("你好。", stripEchoedContext("", "你好。"))
     }
 
     @Test
