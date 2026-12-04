@@ -105,6 +105,13 @@ internal class StretchSession(
 
     private val hypothesis = Hypothesis()
     private val lines = mutableListOf<Line>()
+    private val lockedSource = StringBuilder()
+    private var cachedSourcePending: String? = ""
+    private var cachedSource = ""
+    private val settledTarget = StringBuilder()
+    private var settledTargetIndex = 0
+    private var cachedTargetDirty = false
+    private var cachedTarget = ""
     private var pending = ""
     private var pendingId = 0L
     private var nextId = 1L
@@ -211,7 +218,18 @@ internal class StretchSession(
         withContext(Dispatchers.IO) { decode(pcm, finish, context) }
 
     private fun asrContext(): String = synchronized(lock) {
-        source().replace("\n", "").takeLast(ASR_CONTEXT_LIMIT)
+        val tail = buildString(ASR_CONTEXT_LIMIT + 64) {
+            if (pending.isNotBlank()) append(pending.replace("\n", ""))
+            var idx = lines.lastIndex
+            while (length < ASR_CONTEXT_LIMIT && idx >= 0) {
+                val src = lines[idx].src
+                if (src.isNotBlank()) {
+                    insert(0, src.replace("\n", ""))
+                }
+                idx--
+            }
+        }
+        tail.takeLast(ASR_CONTEXT_LIMIT)
     }
 
     private suspend fun applyDecoded(req: Pending) {
@@ -407,6 +425,11 @@ internal class StretchSession(
                 for ((index, sentence) in newly.withIndex()) {
                     val id = if (index == 0 && pendingId != 0L) pendingId else nextId++
                     lines += Line(id, sentence)
+                    if (sentence.isNotBlank()) {
+                        if (lockedSource.isNotEmpty()) lockedSource.append('\n')
+                        lockedSource.append(sentence)
+                        cachedSourcePending = null
+                    }
                     inflight.incrementAndGet()
                     if (translations.trySend(Work(lines.lastIndex, sentence)).isFailure) {
                         inflight.decrementAndGet()
@@ -432,6 +455,7 @@ internal class StretchSession(
         val awaitingFirst = AtomicBoolean(true)
         val abortedForFirst = AtomicBoolean(false)
         val lineId = synchronized(lock) {
+            advanceSettledTarget(work.index)
             val id = lines.getOrNull(work.index)?.id ?: 0L
             translatingId = id
             id
@@ -468,7 +492,9 @@ internal class StretchSession(
             val changed = synchronized(lock) {
                 val line = lines.getOrNull(work.index)
                 if (line != null && line.src == work.text && out.isNotBlank()) {
+                    if (work.index < settledTargetIndex) resetSettledTarget()
                     line.tgt = out
+                    cachedTargetDirty = true
                     true
                 } else {
                     false
@@ -502,8 +528,30 @@ internal class StretchSession(
         if (partial.isEmpty()) return false
         if (line.tgt.isNotEmpty() && !partial.startsWith(line.tgt)) return false
         if (partial == line.tgt) return false
+        if (work.index < settledTargetIndex) resetSettledTarget()
         line.tgt = partial
+        cachedTargetDirty = true
         return true
+    }
+
+    private fun advanceSettledTarget(untilIndex: Int) {
+        val stop = untilIndex.coerceIn(0, lines.size)
+        if (stop < settledTargetIndex) resetSettledTarget()
+        while (settledTargetIndex < stop) {
+            val tgt = lines[settledTargetIndex].tgt
+            if (tgt.isNotBlank()) {
+                if (settledTarget.isNotEmpty()) settledTarget.append('\n')
+                settledTarget.append(tgt)
+                cachedTargetDirty = true
+            }
+            settledTargetIndex++
+        }
+    }
+
+    private fun resetSettledTarget() {
+        settledTarget.setLength(0)
+        settledTargetIndex = 0
+        cachedTargetDirty = true
     }
 
     private fun markView() {
@@ -542,24 +590,35 @@ internal class StretchSession(
         onView(snap.first, snap.second)
     }
 
-    private fun source(): String = buildString {
-        for (line in lines) {
-            if (line.src.isBlank()) continue
-            if (isNotEmpty()) append('\n')
-            append(line.src)
+    private fun source(): String {
+        val tail = if (pending.isNotBlank()) pending else ""
+        if (tail == cachedSourcePending) return cachedSource
+        cachedSourcePending = tail
+        cachedSource = when {
+            lockedSource.isEmpty() -> tail
+            tail.isEmpty() -> lockedSource.toString()
+            else -> buildString(lockedSource.length + 1 + tail.length) {
+                append(lockedSource)
+                append('\n')
+                append(tail)
+            }
         }
-        if (pending.isNotBlank()) {
-            if (isNotEmpty()) append('\n')
-            append(pending)
-        }
+        return cachedSource
     }
 
-    private fun target(): String = buildString {
-        for (line in lines) {
-            if (line.tgt.isBlank()) continue
-            if (isNotEmpty()) append('\n')
-            append(line.tgt)
+    private fun target(): String {
+        if (!cachedTargetDirty) return cachedTarget
+        cachedTargetDirty = false
+        cachedTarget = buildString(settledTarget.length + 128) {
+            append(settledTarget)
+            for (i in settledTargetIndex until lines.size) {
+                val tgt = lines[i].tgt
+                if (tgt.isBlank()) continue
+                if (isNotEmpty()) append('\n')
+                append(tgt)
+            }
         }
+        return cachedTarget
     }
 
     private fun slice(from: Int, to: Int): ByteArray {

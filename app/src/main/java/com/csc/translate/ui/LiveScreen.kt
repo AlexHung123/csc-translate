@@ -122,7 +122,11 @@ fun LiveScreen(
             onHistory = onHistory,
         )
         if (live.watchUrl.isNotBlank()) {
-            WatchLink(url = live.watchUrl, onCopied = onCopied)
+            WatchLink(
+                url = live.watchUrl,
+                passcode = settings.passcode,
+                onCopied = onCopied,
+            )
         }
         Box(
             modifier = Modifier
@@ -214,60 +218,81 @@ fun LiveScreen(
 }
 
 @Composable
-private fun WatchLink(url: String, onCopied: () -> Unit) {
+internal fun WatchLink(
+    url: String,
+    passcode: String = "",
+    onCopied: () -> Unit,
+) {
     val clipboard = LocalClipboardManager.current
     var showQr by remember { mutableStateOf(false) }
-    Row(
+    Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 20.dp, end = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = Pane,
     ) {
         Row(
             modifier = Modifier
-                .weight(1f)
-                .clickable {
-                    clipboard.setText(AnnotatedString(url))
-                    onCopied()
-                }
-                .padding(vertical = 8.dp),
+                .fillMaxWidth()
+                .padding(start = 14.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = stringResource(R.string.watch_link),
-                color = Mute,
-                fontSize = 13.sp,
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = url,
-                modifier = Modifier.weight(1f),
-                color = Ink,
-                fontSize = 13.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        IconButtonCircle(onClick = { showQr = true }, label = stringResource(R.string.watch_qr)) {
-            Icon(
-                Icons.Outlined.QrCode2,
-                contentDescription = null,
-                tint = Ink,
-                modifier = Modifier.size(22.dp),
-            )
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable {
+                        clipboard.setText(AnnotatedString(url))
+                        onCopied()
+                    }
+                    .padding(vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(R.string.watch_link),
+                    color = Mute,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = url,
+                    modifier = Modifier.weight(1f),
+                    color = Ink,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            IconButtonCircle(onClick = { showQr = true }, label = stringResource(R.string.watch_qr)) {
+                Icon(
+                    Icons.Outlined.QrCode2,
+                    contentDescription = null,
+                    tint = Ink,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
         }
     }
     if (showQr) {
-        WatchQrDialog(url = url, onDismiss = { showQr = false })
+        WatchQrDialog(
+            url = url,
+            passcode = passcode,
+            onDismiss = { showQr = false },
+        )
     }
 }
 
 @Composable
-private fun WatchQrDialog(url: String, onDismiss: () -> Unit) {
+internal fun WatchQrDialog(
+    url: String,
+    passcode: String = "",
+    onDismiss: () -> Unit,
+) {
     val qr = remember(url) { QrCodes.bitmap(url)?.asImageBitmap() }
     Dialog(onDismissRequest = onDismiss) {
         Surface(
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(22.dp),
             color = Color.White,
         ) {
             Column(
@@ -279,7 +304,7 @@ private fun WatchQrDialog(url: String, onDismiss: () -> Unit) {
                 Text(
                     text = stringResource(R.string.watch_qr_title),
                     color = Ink,
-                    fontSize = 16.sp,
+                    fontSize = 17.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
                 if (qr != null) {
@@ -288,7 +313,7 @@ private fun WatchQrDialog(url: String, onDismiss: () -> Unit) {
                         contentDescription = stringResource(R.string.watch_qr),
                         modifier = Modifier
                             .padding(top = 16.dp)
-                            .size(240.dp),
+                            .size(232.dp),
                     )
                 }
                 Text(
@@ -298,6 +323,36 @@ private fun WatchQrDialog(url: String, onDismiss: () -> Unit) {
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(top = 12.dp),
                 )
+                if (passcode.isNotBlank()) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 14.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        color = Pane,
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.passcode),
+                                color = Mute,
+                                fontSize = 12.sp,
+                            )
+                            Text(
+                                text = passcode,
+                                color = Ink,
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 1.5.sp,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                        }
+                    }
+                }
             }
         }
     }

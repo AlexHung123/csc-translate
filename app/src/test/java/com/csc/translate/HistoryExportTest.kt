@@ -3,6 +3,7 @@ package com.csc.translate
 import com.csc.translate.data.db.SessionEntity
 import com.csc.translate.ui.historyFileName
 import com.csc.translate.ui.historyTranscript
+import com.csc.translate.ui.splitHistoryParagraphs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -43,6 +44,16 @@ class HistoryExportTest {
         assertFalse(name.contains('<'))
         assertFalse(name.contains('>'))
         assertFalse(name.contains('|'))
+    }
+
+    @Test
+    fun splitHistoryParagraphsChunksLongLinesAndSkipsBlanks() {
+        assertEquals(emptyList<String>(), splitHistoryParagraphs("   \n  "))
+        assertEquals(listOf("第一句。", "第二句。"), splitHistoryParagraphs("第一句。\n\n第二句。"))
+        val giant = "字".repeat(4_500)
+        val chunks = splitHistoryParagraphs(giant)
+        assertEquals(3, chunks.size)
+        assertEquals(giant, chunks.joinToString(""))
     }
 
     private fun session(

@@ -47,6 +47,7 @@ import com.csc.translate.audio.SystemAudio
 import com.csc.translate.data.HearSource
 import com.csc.translate.service.MicCaptureService
 import com.csc.translate.session.Phase
+import com.csc.translate.ui.theme.Danger
 
 private const val ROUTE_IDLE = "idle"
 private const val ROUTE_LIVE = "live"
@@ -257,6 +258,11 @@ fun AppRoot(viewModel: AppViewModel) {
                     },
                     onSettings = { showSettings = true },
                     onHearSource = viewModel::setHearSource,
+                    onCopied = {
+                        scope.launch {
+                            snackbar.showSnackbar(context.getString(R.string.watch_copied))
+                        }
+                    },
                 )
             }
             composable(ROUTE_LIVE) {
@@ -267,7 +273,7 @@ fun AppRoot(viewModel: AppViewModel) {
                     onBack = { confirmStop = true },
                     onHistory = { nav.navigate(ROUTE_HISTORY) },
                     onPause = viewModel::togglePause,
-                    onStop = viewModel::stopSession,
+                    onStop = { confirmStop = true },
                     onSettings = { showSettings = true },
                     onCopied = {
                         scope.launch {
@@ -319,6 +325,7 @@ fun AppRoot(viewModel: AppViewModel) {
             onEnglishPace = viewModel::setEnglishPace,
             onEnglishLetterMs = viewModel::setEnglishLetterMs,
             onHearSource = viewModel::setHearSource,
+            onSelectTranslateModel = viewModel::setTranslateModel,
             onSaveIndex = viewModel::setIndexUrl,
             onSaveRelay = viewModel::setRelayUrl,
             onShareRelay = viewModel::setShareRelay,
@@ -341,7 +348,7 @@ fun AppRoot(viewModel: AppViewModel) {
                 TextButton(onClick = {
                     confirmStop = false
                     viewModel.stopSession()
-                }) { Text(stringResource(R.string.end_session)) }
+                }) { Text(stringResource(R.string.end_session), color = Danger) }
             },
             dismissButton = {
                 TextButton(onClick = { confirmStop = false }) { Text(stringResource(R.string.cancel)) }

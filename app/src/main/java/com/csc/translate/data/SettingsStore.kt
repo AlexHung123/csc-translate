@@ -36,6 +36,16 @@ enum class HearSource(val key: String) {
     }
 }
 
+enum class TranslateModel(val key: String) {
+    Index("index"),
+    HyMt3("hy_mt3"),
+    ;
+
+    companion object {
+        fun from(key: String?) = entries.find { it.key == key } ?: Index
+    }
+}
+
 enum class DisplayMode(val key: String) {
     Split("split"),
     Translation("translation"),
@@ -82,6 +92,7 @@ data class UserSettings(
     val baseUrl: String = DEFAULT_BASE_URL,
     val tomoruUrl: String = "",
     val indexUrl: String = LOCAL_INDEX_URL,
+    val translateModel: TranslateModel = TranslateModel.Index,
     val relayUrl: String = DEFAULT_RELAY_URL,
     val shareRelay: Boolean = true,
     val meetingId: String = "",
@@ -115,10 +126,16 @@ data class UserSettings(
     /** A blank address keeps the public Bilibili server and its model id. */
     fun indexTarget(): IndexTarget {
         val local = indexUrl.trim().trimEnd('/')
-        return if (local.isEmpty()) {
-            IndexTarget(DEFAULT_INDEX_URL, CLOUD_INDEX_MODEL)
-        } else {
-            IndexTarget(local, LOCAL_INDEX_MODEL)
+        return when (translateModel) {
+            TranslateModel.HyMt3 -> IndexTarget(
+                url = local.ifEmpty { LOCAL_INDEX_URL },
+                model = HY_MT3_MODEL,
+            )
+            TranslateModel.Index -> if (local.isEmpty()) {
+                IndexTarget(DEFAULT_INDEX_URL, CLOUD_INDEX_MODEL)
+            } else {
+                IndexTarget(local, LOCAL_INDEX_MODEL)
+            }
         }
     }
 }
@@ -131,6 +148,7 @@ const val DEFAULT_INDEX_URL = "https://index-translate.bilibili.com"
 const val LOCAL_INDEX_URL = "http://192.168.1.241:8080"
 const val CLOUD_INDEX_MODEL = "Index-Translate-35B-A3B"
 const val LOCAL_INDEX_MODEL = "IndexTeam/Index-Translate-35B-A3B-preview-FP4"
+const val HY_MT3_MODEL = "Hy-MT3-30B-A3B-FP8"
 
 class SettingsStore(context: Context) {
     private val dataStore = context.applicationContext.settingsDataStore
@@ -141,6 +159,7 @@ class SettingsStore(context: Context) {
             baseUrl = prefs[KEY_URL] ?: DEFAULT_BASE_URL,
             tomoruUrl = prefs[KEY_TOMORU_URL] ?: "",
             indexUrl = prefs[KEY_INDEX_URL] ?: LOCAL_INDEX_URL,
+            translateModel = TranslateModel.from(prefs[KEY_TRANSLATE_MODEL]),
             relayUrl = prefs[KEY_RELAY_URL] ?: DEFAULT_RELAY_URL,
             shareRelay = prefs[KEY_SHARE_RELAY] ?: true,
             meetingId = prefs[KEY_MEETING].orEmpty(),
@@ -176,6 +195,10 @@ class SettingsStore(context: Context) {
 
     suspend fun setIndexUrl(url: String) {
         dataStore.edit { it[KEY_INDEX_URL] = url.trim().trimEnd('/') }
+    }
+
+    suspend fun setTranslateModel(model: TranslateModel) {
+        dataStore.edit { it[KEY_TRANSLATE_MODEL] = model.key }
     }
 
     suspend fun setRelayUrl(url: String) {
@@ -270,6 +293,7 @@ class SettingsStore(context: Context) {
         val KEY_URL = stringPreferencesKey("base_url")
         val KEY_TOMORU_URL = stringPreferencesKey("tomoru_url")
         val KEY_INDEX_URL = stringPreferencesKey("index_url")
+        val KEY_TRANSLATE_MODEL = stringPreferencesKey("translate_model")
         val KEY_RELAY_URL = stringPreferencesKey("relay_url")
         val KEY_SHARE_RELAY = booleanPreferencesKey("share_relay")
         val KEY_MEETING = stringPreferencesKey("meeting_id")

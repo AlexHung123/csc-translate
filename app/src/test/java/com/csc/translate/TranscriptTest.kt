@@ -1,10 +1,12 @@
 package com.csc.translate
 
 import com.csc.translate.net.ServerEvent
+import com.csc.translate.session.DisplaySideCache
 import com.csc.translate.session.TitleFormatter
 import com.csc.translate.session.Transcript
 import com.csc.translate.session.applyEvent
 import com.csc.translate.session.sourceForDisplay
+import com.csc.translate.session.targetForDisplay
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -65,5 +67,20 @@ class TranscriptTest {
     @Test
     fun englishDisplayLeavesMixedCase() {
         assertEquals("Hello NASA", sourceForDisplay("Hello NASA", "en-zh"))
+    }
+
+    @Test
+    fun displaySideCacheMatchesFullConversionAcrossStreamingAndRevisions() {
+        val targetCache = DisplaySideCache(isSource = false)
+        val lines = (1..200).map { "这是第${it}句软件开发测试，头发和誒语气词。" }
+        val prefix = lines.joinToString("\n")
+        assertEquals(targetForDisplay("$prefix\n正在流"), targetCache.format("$prefix\n正在流"))
+        assertEquals(targetForDisplay("$prefix\n正在流式输出"), targetCache.format("$prefix\n正在流式输出"))
+        assertEquals(targetForDisplay("$prefix\n正在修正后缀"), targetCache.format("$prefix\n正在修正后缀"))
+        assertEquals("", targetCache.format(""))
+
+        val sourceCache = DisplaySideCache(isSource = true)
+        assertEquals("Hello world.", sourceCache.format("HELLO WORLD.", "en-zh"))
+        assertEquals("HELLO\nMixed line.", sourceCache.format("HELLO\nMixed line.", "en-zh"))
     }
 }

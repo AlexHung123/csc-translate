@@ -14,6 +14,7 @@ import com.csc.translate.audio.PlaybackRecorder
 import com.csc.translate.audio.SystemAudio
 import com.csc.translate.data.HearSource
 import com.csc.translate.data.IndexTarget
+import com.csc.translate.data.MeetingIds
 import com.csc.translate.data.Pipeline
 import com.csc.translate.data.SettingsStore
 import com.csc.translate.data.UserSettings
@@ -130,7 +131,11 @@ class LiveSessionController(
     private var tempUpload: File? = null
     private val relayShare = RelayShare(RelayClient(http, json), scope)
     private val shareRelay = AtomicBoolean(true)
-    private var relayNote = 0
+    private val relayDirty = AtomicBoolean(false)
+    private val relayLooping = AtomicBoolean(false)
+    @Volatile private var latestSettings: UserSettings? = null
+    private val sourceDisplayCache = DisplaySideCache(isSource = true)
+    private val targetDisplayCache = DisplaySideCache(isSource = false)
     private var lastRelaySyncAt = 0L
 
     init {
@@ -143,7 +148,8 @@ class LiveSessionController(
             _messages.tryEmit(app.getString(R.string.relay_fail))
         }
         scope.launch {
-            settings.flow.collect {
+            settings.flow.collect { next ->
+                latestSettings = next
                 if (_state.value.inProgress) noteRelay()
             }
         }
@@ -213,8 +219,11 @@ class LiveSessionController(
         fromFile = fileSession
         uploadTaskId = null
         transcript = Transcript()
+        sourceDisplayCache.clear()
+        targetDisplayCache.clear()
         pendingView.set(null)
         publishPosted.set(false)
+        relayDirty.set(false)
         ready = false
         finishing = false
         paused.set(false)
@@ -227,7 +236,7 @@ class LiveSessionController(
     }
 
     private suspend fun startInternal() {
-        val user = settings.current()
+        val user = settings.current().also { latestSettings = it }
         resetSession(fileSession = false)
         _state.value = LiveUiState(
             phase = Phase.Connecting,
@@ -301,7 +310,7 @@ class LiveSessionController(
     }
 
     private suspend fun startFileInternal(uri: Uri) {
-        val user = settings.current()
+        val user = settings.current().also { latestSettings = it }
         resetSession(fileSession = true)
         val myId = sessionId
         _state.value = LiveUiState(
@@ -851,8 +860,11 @@ class LiveSessionController(
             pausedAt = null
             pausedFor = 0L
             transcript = Transcript()
+            sourceDisplayCache.clear()
+            targetDisplayCache.clear()
             pendingView.set(null)
             publishPosted.set(false)
+            relayDirty.set(false)
             _state.value = LiveUiState(direction = _state.value.direction)
         }
     }
@@ -924,8 +936,8 @@ class LiveSessionController(
                 )
             } else {
                 current.copy(
-                    sourceText = sourceForDisplay(transcript.sourceRaw, direction),
-                    targetText = targetForDisplay(transcript.targetRaw),
+                    sourceText = sourceDisplayCache.format(transcript.sourceRaw, direction),
+                    targetText = targetDisplayCache.format(transcript.targetRaw),
                     sourceLines = emptyList(),
                     targetLines = emptyList(),
                     queued = 0,
@@ -936,38 +948,52 @@ class LiveSessionController(
     }
 
     private fun noteRelay() {
-        val note = ++relayNote
+        relayDirty.set(true)
+        if (!relayLooping.compareAndSet(false, true)) return
         scope.launch(Dispatchers.IO) {
-            if (note != relayNote) return@launch
-            val user = settings.current()
-            if (note != relayNote) return@launch
-            val live = _state.value
-            if (!live.inProgress) return@launch
-            shareRelay.set(user.shareRelay)
-            if (!user.shareRelay) {
-                relayShare.halt()
-                _state.update { current ->
-                    if (!current.inProgress || current.watchUrl.isEmpty()) current
-                    else current.copy(watchUrl = "")
+            try {
+                while (relayDirty.getAndSet(false)) {
+                    syncRelayOnce()
                 }
-                return@launch
-            }
-            val meetingId = settings.ensureMeetingId()
-            if (note != relayNote || !_state.value.inProgress) return@launch
-            val base = user.relayUrl.trim().trimEnd('/')
-            if (base.isNotBlank()) {
-                val watch = "$base/watch/$meetingId"
-                _state.update { current ->
-                    if (!current.inProgress || current.watchUrl == watch) current
-                    else current.copy(watchUrl = watch)
+            } finally {
+                relayLooping.set(false)
+                if (relayDirty.get() && _state.value.inProgress) {
+                    noteRelay()
                 }
             }
-            val latest = _state.value
-            if (!latest.inProgress || note != relayNote) return@launch
-            lastRelaySyncAt = System.currentTimeMillis()
-            relayShare.resume()
-            relayShare.sync(base, meetingId, user.passcode, relayPicture(latest, user, relayStatus(latest)))
         }
+    }
+
+    private suspend fun syncRelayOnce() {
+        val live = _state.value
+        if (!live.inProgress) return
+        val user = latestSettings ?: settings.current().also { latestSettings = it }
+        shareRelay.set(user.shareRelay)
+        if (!user.shareRelay) {
+            relayShare.halt()
+            _state.update { current ->
+                if (!current.inProgress || current.watchUrl.isEmpty()) current
+                else current.copy(watchUrl = "")
+            }
+            return
+        }
+        val meetingId = MeetingIds.canonical(user.meetingId) ?: settings.ensureMeetingId()
+        val latest = _state.value
+        if (!latest.inProgress) return
+        val base = user.relayUrl.trim().trimEnd('/')
+        if (base.isNotBlank()) {
+            val watch = "$base/watch/$meetingId"
+            _state.update { current ->
+                if (!current.inProgress || current.watchUrl == watch) current
+                else current.copy(watchUrl = watch)
+            }
+        }
+        val raw = transcript
+        val picture = relayPicture(latest, user, relayStatus(latest), raw)
+        if (!_state.value.inProgress) return
+        lastRelaySyncAt = System.currentTimeMillis()
+        relayShare.resume()
+        relayShare.sync(base, meetingId, user.passcode, picture)
     }
 
     fun publishPasscode() {
@@ -1020,18 +1046,21 @@ class LiveSessionController(
         user: UserSettings,
         status: String,
         raw: Transcript = transcript,
-    ) = RelayPicture(
-        phase = live.phase.name.lowercase(Locale.ROOT),
-        direction = live.direction.ifBlank { user.direction },
-        displayMode = user.displayMode.key,
-        typeScale = user.typeScale.key,
-        englishPace = user.englishPace.key,
-        englishLetterMs = user.typedLetterMs.toInt(),
-        sourceText = sourceForDisplay(raw.sourceRaw, live.direction.ifBlank { user.direction }),
-        targetText = targetForDisplay(raw.targetRaw),
-        paused = live.paused,
-        status = status,
-    )
+    ): RelayPicture {
+        val dir = live.direction.ifBlank { user.direction }
+        return RelayPicture(
+            phase = live.phase.name.lowercase(Locale.ROOT),
+            direction = dir,
+            displayMode = user.displayMode.key,
+            typeScale = user.typeScale.key,
+            englishPace = user.englishPace.key,
+            englishLetterMs = user.typedLetterMs.toInt(),
+            sourceText = sourceDisplayCache.format(raw.sourceRaw, dir),
+            targetText = targetDisplayCache.format(raw.targetRaw),
+            paused = live.paused,
+            status = status,
+        )
+    }
 
     private fun nowElapsed(): Long {
         val end = pausedAt ?: System.currentTimeMillis()

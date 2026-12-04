@@ -3,6 +3,7 @@ package com.csc.translate
 import com.csc.translate.data.CLOUD_INDEX_MODEL
 import com.csc.translate.data.DEFAULT_INDEX_URL
 import com.csc.translate.data.DEFAULT_RELAY_URL
+import com.csc.translate.data.HY_MT3_MODEL
 import com.csc.translate.data.LOCAL_INDEX_MODEL
 import com.csc.translate.data.LOCAL_INDEX_URL
 import com.csc.translate.data.EnglishPace
@@ -13,6 +14,7 @@ import com.csc.translate.data.MeetingIds
 import com.csc.translate.data.Passcodes
 import com.csc.translate.data.Pipeline
 import com.csc.translate.data.SHOW_PIPELINE_CHOICE
+import com.csc.translate.data.TranslateModel
 import com.csc.translate.data.UserSettings
 import java.util.Random
 import org.junit.Assert.assertEquals
@@ -86,6 +88,25 @@ class SettingsTest {
         assertEquals("http://192.168.1.241:8080", local.url)
         assertEquals(LOCAL_INDEX_MODEL, local.model)
         assertEquals("IndexTeam/Index-Translate-35B-A3B-preview-FP4", local.model)
+    }
+
+    @Test
+    fun translateModelSwitchesTheServedName() {
+        assertEquals(TranslateModel.Index, UserSettings().translateModel)
+        assertEquals(TranslateModel.Index, TranslateModel.from(null))
+        assertEquals(TranslateModel.HyMt3, TranslateModel.from("hy_mt3"))
+
+        val hy = UserSettings(translateModel = TranslateModel.HyMt3).indexTarget()
+        assertEquals(HY_MT3_MODEL, hy.model)
+        assertEquals("Hy-MT3-30B-A3B-FP8", hy.model)
+        assertEquals(LOCAL_INDEX_URL, hy.url)
+
+        val hyBlank = UserSettings(translateModel = TranslateModel.HyMt3, indexUrl = "  ").indexTarget()
+        assertEquals(LOCAL_INDEX_URL, hyBlank.url)
+        assertEquals(HY_MT3_MODEL, hyBlank.model)
+
+        val indexLocal = UserSettings(translateModel = TranslateModel.Index).indexTarget()
+        assertEquals(LOCAL_INDEX_MODEL, indexLocal.model)
     }
 
     @Test

@@ -35,6 +35,8 @@ class RelayShare(
     private var warned = false
     private var retryAt = 0L
     private var looping = false
+    private var lastSource: String? = null
+    private var lastTarget: String? = null
 
     fun begin() {
         synchronized(gate) {
@@ -48,6 +50,8 @@ class RelayShare(
             warned = false
             retryAt = 0L
             latest.set(null)
+            lastSource = null
+            lastTarget = null
         }
         onWatchUrl("")
     }
@@ -91,6 +95,8 @@ class RelayShare(
             generation += 1
             accepting = false
             latest.set(null)
+            lastSource = null
+            lastTarget = null
             roomNow = room
             bound = boundBase.ifBlank { baseUrl.trim().trimEnd('/') }
             room = null
@@ -100,8 +106,16 @@ class RelayShare(
         onWatchUrl("")
         if (roomNow != null && bound.isNotBlank()) {
             scope.launch(Dispatchers.IO) {
-                runCatching { client.update(bound, roomNow, passcode, idle) }
-                    .onFailure { Log.w(TAG, "relay close", it) }
+                runCatching {
+                    client.update(
+                        bound,
+                        roomNow,
+                        passcode,
+                        idle,
+                        lastSource = idle.sourceText,
+                        lastTarget = idle.targetText,
+                    )
+                }.onFailure { Log.w(TAG, "relay close", it) }
             }
         }
     }
@@ -142,6 +156,8 @@ class RelayShare(
         val bound: String
         val wanted: String
         val code: String
+        val sentSource: String?
+        val sentTarget: String?
         synchronized(gate) {
             if (!accepting) return
             gen = generation
@@ -151,6 +167,8 @@ class RelayShare(
             bound = boundBase
             wanted = meetingId
             code = passcode
+            sentSource = lastSource
+            sentTarget = lastTarget
         }
         if (url.isBlank() || wanted.isBlank() || picture.phase == "idle") return
         if (existing == null) {
@@ -179,12 +197,22 @@ class RelayShare(
                 } else {
                     room = opened.id
                     boundBase = url
+                    lastSource = picture.sourceText
+                    lastTarget = picture.targetText
                     true
                 }
             }
             if (!adopted) {
+                val idle = picture.copy(phase = "idle", paused = false, status = "")
                 runCatching {
-                    client.update(url, opened.id, code, picture.copy(phase = "idle", paused = false, status = ""))
+                    client.update(
+                        url,
+                        opened.id,
+                        code,
+                        idle,
+                        lastSource = idle.sourceText,
+                        lastTarget = idle.targetText,
+                    )
                 }
                 return
             }
@@ -194,7 +222,20 @@ class RelayShare(
         val stillCurrent = synchronized(gate) { accepting && gen == generation && room == existing }
         if (!stillCurrent) return
         try {
-            client.update(bound.ifBlank { url }, existing, code, picture)
+            client.update(
+                bound.ifBlank { url },
+                existing,
+                code,
+                picture,
+                lastSource = sentSource,
+                lastTarget = sentTarget,
+            )
+            synchronized(gate) {
+                if (accepting && gen == generation && room == existing) {
+                    lastSource = picture.sourceText
+                    lastTarget = picture.targetText
+                }
+            }
         } catch (error: Throwable) {
             Log.w(TAG, "relay update", error)
             if (error.message?.contains("404") == true) {
@@ -202,6 +243,8 @@ class RelayShare(
                     if (room == existing) {
                         room = null
                         boundBase = ""
+                        lastSource = null
+                        lastTarget = null
                     }
                 }
                 wake()
@@ -209,12 +252,15 @@ class RelayShare(
         }
         val ended = synchronized(gate) { gen != generation }
         if (ended) {
+            val idle = picture.copy(phase = "idle", paused = false, status = "")
             runCatching {
                 client.update(
                     bound.ifBlank { url },
                     existing,
                     code,
-                    picture.copy(phase = "idle", paused = false, status = ""),
+                    idle,
+                    lastSource = idle.sourceText,
+                    lastTarget = idle.targetText,
                 )
             }
         }

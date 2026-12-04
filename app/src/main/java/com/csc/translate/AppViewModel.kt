@@ -8,6 +8,7 @@ import com.csc.translate.data.DisplayMode
 import com.csc.translate.data.EnglishPace
 import com.csc.translate.data.HearSource
 import com.csc.translate.data.Pipeline
+import com.csc.translate.data.TranslateModel
 import com.csc.translate.data.TypeScale
 import com.csc.translate.data.UserSettings
 import com.csc.translate.data.db.SessionEntity
@@ -80,6 +81,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setIndexUrl(url: String) {
         viewModelScope.launch { container.settings.setIndexUrl(url) }
+    }
+
+    fun setTranslateModel(model: TranslateModel) {
+        if (live.value.inProgress) return
+        viewModelScope.launch { container.settings.setTranslateModel(model) }
     }
 
     fun setRelayUrl(url: String) {

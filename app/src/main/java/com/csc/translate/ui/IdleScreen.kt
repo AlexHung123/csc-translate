@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.csc.translate.R
 import com.csc.translate.data.HearSource
+import com.csc.translate.data.MeetingIds
 import com.csc.translate.data.UserSettings
 import com.csc.translate.ui.theme.AccentBlue
 import com.csc.translate.ui.theme.AccentBlueFill
@@ -60,9 +61,16 @@ fun IdleScreen(
     onPickAudio: () -> Unit,
     onSettings: () -> Unit,
     onHearSource: (HearSource) -> Unit,
+    onCopied: () -> Unit = {},
 ) {
     val labels = directionLabels(settings.direction)
     val connecting = live.phase == Phase.Connecting
+    val relayBase = settings.relayUrl.trim().trimEnd('/')
+    val idleWatchUrl = if (settings.shareRelay && relayBase.isNotBlank() && MeetingIds.isValid(settings.meetingId)) {
+        "$relayBase/watch/${MeetingIds.canonical(settings.meetingId)}"
+    } else {
+        ""
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -76,6 +84,13 @@ fun IdleScreen(
             onSwap = onSwap,
             onHistory = onHistory,
         )
+        if (idleWatchUrl.isNotBlank()) {
+            WatchLink(
+                url = idleWatchUrl,
+                passcode = settings.passcode,
+                onCopied = onCopied,
+            )
+        }
         Box(
             modifier = Modifier
                 .weight(1f)
